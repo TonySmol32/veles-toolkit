@@ -1,5 +1,5 @@
-import { useMemo, useState, type ReactNode } from 'react';
-import { MousePointer2, Stamp, SprayCan, Eraser, Undo2, Redo2, Trash2, Copy, Crosshair, Dices, Search, X, Sun, Snowflake, Leaf, Flower2, Sunrise, Sunset, Moon, RotateCw, Axe, Replace, RotateCcw, ArrowRightLeft } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { MousePointer2, Stamp, SprayCan, Eraser, Trash2, Copy, Crosshair, Dices, Search, X, Sun, Snowflake, Leaf, Flower2, Sunrise, Sunset, Moon, RotateCw, Axe, Replace, RotateCcw, ArrowRightLeft, History } from 'lucide-react';
 import { CATS, DECOR, DECOR_LIST, GRASS_TINTS, tintFamily, type DecorCat, type TintFamily } from '../game/userDecor';
 import type { EditorEngine, Tool, VegMode } from './engine';
 import { VEG_CATS, ALL_VEG, DEFAULT_VEG } from '../game/vegEdit';
@@ -58,7 +58,7 @@ function TintRow({ fam, cur, onPick }: { fam: TintFamily; cur: number; onPick: (
 }
 const FAMS: TintFamily[] = ['fescue', 'spike', 'red'];
 
-const TOOLS: { id: Tool; name: string; key: string; icon: ReactNode; hint: string }[] = [
+export const TOOLS: { id: Tool; name: string; key: string; icon: ReactNode; hint: string }[] = [
   { id: 'select', name: 'Выбор', key: 'V', icon: <MousePointer2 size={15} />, hint: 'Выделять и двигать предметы' },
   { id: 'place', name: 'Поставить', key: 'B', icon: <Stamp size={15} />, hint: 'Ставить по одному' },
   { id: 'brush', name: 'Кисть', key: 'G', icon: <SprayCan size={15} />, hint: 'Рассыпать много предметов' },
@@ -66,26 +66,22 @@ const TOOLS: { id: Tool; name: string; key: string; icon: ReactNode; hint: strin
   { id: 'veg', name: 'Растительность игры', key: 'T', icon: <Axe size={15} />, hint: 'Убрать, вернуть или превратить в предметы ту растительность, что уже есть в игре' },
 ];
 
-export function Toolbar({ e }: { e: EditorEngine }) {
-  return (
-    <div className="flex items-center gap-1.5">
-      {TOOLS.map(t => (
-        <Btn key={t.id} active={e.tool === t.id} onClick={() => e.setTool(t.id)} title={`${t.hint} (${t.key})`}>
-          {t.icon}<span className="hidden 2xl:inline">{t.name}</span><kbd className="text-[9px] opacity-60 font-mono">{t.key}</kbd>
-        </Btn>
-      ))}
-      <div className="w-px h-6 bg-white/10 mx-1" />
-      <Btn onClick={() => e.undo()} disabled={!e.canUndo} title="Отменить (Ctrl+Z)"><Undo2 size={15} /></Btn>
-      <Btn onClick={() => e.redo()} disabled={!e.canRedo} title="Повторить (Ctrl+Y)"><Redo2 size={15} /></Btn>
-    </div>
-  );
-}
-
 /* ----------------------------------------------------------------------- палитра */
 export function Palette({ e }: { e: EditorEngine }) {
   const [cat, setCat] = useState<DecorCat | 'all'>('trees');
   const [q, setQ] = useState('');
   const counts = e.countByType();
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [recent, setRecent] = useState<string[]>(() => { try { return (JSON.parse(localStorage.getItem('veles-ui-recent') || '[]') as string[]).filter(id => DECOR[id]); } catch { return []; } });
+  // «/» — быстрый переход в поиск
+  useEffect(() => {
+    const h = (ev: KeyboardEvent) => {
+      const t = ev.target as HTMLElement | null;
+      if (ev.key !== '/' || ev.ctrlKey || ev.metaKey || ev.altKey || t?.tagName === 'INPUT' || t?.tagName === 'TEXTAREA' || t?.tagName === 'SELECT') return;
+      ev.preventDefault(); searchRef.current?.focus(); searchRef.current?.select();
+    };
+    window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
+  }, []);
   const list = useMemo(() => {
     const s = q.trim().toLowerCase();
     return DECOR_LIST.filter(d => (s ? d.name.toLowerCase().includes(s) || d.id.includes(s) : cat === 'all' || d.cat === cat));
@@ -94,6 +90,8 @@ export function Palette({ e }: { e: EditorEngine }) {
     let next: string[];
     if (multi) next = e.types.includes(id) ? (e.types.length > 1 ? e.types.filter(t => t !== id) : e.types) : [...e.types, id];
     else next = [id];
+    const rec = [id, ...recent.filter(r => r !== id)].slice(0, 8);
+    setRecent(rec); try { localStorage.setItem('veles-ui-recent', JSON.stringify(rec)); } catch { /* ignore */ }
     e.setTypes(next);
     if (e.tool === 'select') e.setTool('place');
   };
@@ -102,9 +100,18 @@ export function Palette({ e }: { e: EditorEngine }) {
       <div className="p-3 pb-2 space-y-2 border-b border-white/10">
         <div className="relative">
           <Search size={14} className="absolute left-2.5 top-2.5 text-stone-500" />
-          <input value={q} onChange={ev => setQ(ev.target.value)} placeholder="Поиск предмета…" className="w-full bg-black/30 border border-white/10 rounded-lg pl-8 pr-7 py-2 text-sm text-stone-100 placeholder:text-stone-500 outline-none focus:border-amber-300/60" />
+          <input ref={searchRef} value={q} onChange={ev => setQ(ev.target.value)} placeholder="Поиск предмета…  ( / )" className="w-full bg-black/30 border border-white/10 rounded-lg pl-8 pr-7 py-2 text-sm text-stone-100 placeholder:text-stone-500 outline-none focus:border-amber-300/60" />
           {q && <button onClick={() => setQ('')} className="absolute right-2 top-2.5 text-stone-500 hover:text-stone-200"><X size={14} /></button>}
         </div>
+        {recent.length > 0 && !q && (
+          <div className="flex items-center gap-1" title="Недавно выбранные предметы">
+            <History size={13} className="text-stone-500 shrink-0 mr-0.5" />
+            {recent.map(id => (
+              <button key={id} onClick={ev => pick(id, ev.shiftKey || ev.ctrlKey || ev.metaKey)} title={DECOR[id].name}
+                className={cx('w-8 h-8 shrink-0 rounded-lg border flex items-center justify-center text-lg transition', e.types.includes(id) ? 'bg-amber-400/20 border-amber-300' : 'bg-white/5 border-white/10 hover:bg-white/10')}>{DECOR[id].icon}</button>
+            ))}
+          </div>
+        )}
         <div className="flex flex-wrap gap-1">
           {CATS.map(c => (
             <button key={c.id} onClick={() => { setCat(c.id); setQ(''); }}
@@ -292,17 +299,6 @@ export function RightPanel({ e }: { e: EditorEngine }) {
       <ToolOptions e={e} />
       <SceneControls e={e} />
       <Placed e={e} />
-    </div>
-  );
-}
-
-export function Hints({ e }: { e: EditorEngine }) {
-  const c = e.cursor;
-  return (
-    <div className="flex items-center gap-4 text-[11px] text-stone-400 w-full">
-      <div className="tabular-nums whitespace-nowrap shrink-0">{c ? <>x <b className="text-stone-200">{c.x.toFixed(1)}</b> · z <b className="text-stone-200">{c.z.toFixed(1)}</b> · высота <b className="text-stone-200">{c.h.toFixed(2)}</b> · <span className="text-amber-200">{c.zone}</span></> : 'Наведите курсор на карту'}</div>
-      <div className="hidden xl:block truncate min-w-0">ПКМ-тянуть — вращать · СКМ / Пробел+ЛКМ — двигать · колесо — зум · WASD — ходить · Q/E — повернуть · R — поворот предмета · [ ] — радиус/размер · Del — удалить · T — растительность игры</div>
-      <div className="ml-auto tabular-nums whitespace-nowrap">{e.fps} FPS</div>
     </div>
   );
 }
