@@ -1,0 +1,86 @@
+--- a/src/game/world.ts	2026-12-12 11:44:49.019122424 +0000
++++ b/src/game/world.ts	2026-12-12 11:44:49.023122451 +0000
+@@ -20,6 +20,7 @@
+ import { Trample, bendShader } from './trample';
+ import { blob, mergeAll, ramp, pal3, type ColorFn } from './stylize';
+ 
++import { VegRemover, goneTrees, type Removal } from './vegEdit';
+ export const W = 160, H = 110, CS = 2, GW = 80, GH = 55;
+ /** пикселей на единицу карты в текстуре границ зон */
+ const BORDER_PX = 8;
+@@ -141,6 +142,11 @@
+   ];
+   ponds = MAPCFG.tutorial ? [] as { x: number; z: number; r: number }[] : [{ x: 114, z: 99, r: 4.5 }, { x: 129, z: 86, r: 3.6 }, { x: 28, z: 32, r: 4.6 }];
+   hSeed = 3;
++  /** зоны удаления родной растительности (из veles-decor.json → maps.<карта>.remove); задаются ДО new World() */
++  static removals: Removal[] = [];
++  /** редактор декораций: помнить исходное состояние (чтобы «вернуть» убранное) и не склеивать мелкий декор */
++  static vegKeep = false; static noBatch = false;
++  vegRemover?: VegRemover; vegGone: Set<Tree> | null = null;
+   /** маски посадки: где можно расти растениям (вода, пляж, вытоптанное, постройки, ресурсы — нельзя) */
+   plant!: PlantMask;
+   /** карта пригибания травы: юниты оставляют в ней след, шейдеры растений его читают */
+@@ -160,6 +166,7 @@
+     this.buildTerrain();
+     this.buildWater();
+     this.genTrees();
++    this.vegGone = World.removals.length ? goneTrees(this, World.removals) : null; // под убранными деревьями земля не темнеет
+     this.paintForestFloor();
+     this.genNodes();
+     this.genDecor();
+@@ -168,7 +175,9 @@
+     this.genGrass();
+     this.genScatter();
+     this.flora = new Flora(this);
+-    this.batchDecor();
++    // убираем родную растительность по списку (после ВСЕЙ генерации — случайные числа не сдвигаются, остальное остаётся на местах)
++    if (World.vegKeep || World.removals.length) { this.vegRemover = new VegRemover(this, World.vegKeep); this.vegRemover.apply(World.removals); }
++    if (!World.noBatch) this.batchDecor();
+     this.genSpecials();
+     this.buildBorders();
+     scene.add(this.props);
+@@ -929,7 +938,7 @@
+     for (let k = 0; k < n; k++) vi[Math.round(pos.getZ(k)) * (W + 1) + Math.round(pos.getX(k))] = k;
+     const dens = new Float32Array(n);
+     for (const t of this.trees) {
+-      if (t.sp === 'dead') continue;
++      if (t.sp === 'dead' || this.vegGone?.has(t)) continue;
+       const rr = (t.sp === 'bereza' ? 2.4 : 3.8) * Math.sqrt(t.s), w = t.sp === 'bereza' ? 0.3 : 0.5;
+       for (let j = Math.max(0, Math.floor(t.z - rr)); j <= Math.min(H, Math.ceil(t.z + rr)); j++)
+         for (let i = Math.max(0, Math.floor(t.x - rr)); i <= Math.min(W, Math.ceil(t.x + rr)); i++) {
+@@ -1178,7 +1187,7 @@
+       if (this.heightAt(x, z) < 0.3 || this.zoneAt(x, z) !== 1) continue;
+       const b = makeBush(i % 2 === 0); b.position.set(x, this.heightAt(x, z) - 0.05, z); b.scale.setScalar(0.9 + r() * 0.6); b.rotation.y = r() * 6;
+       if (MAPCFG.tutorial) continue; // обучение: на поляне и побережье кустов нет (сквозь них проходят герои в заставках)
+-      this.props.add(b); this.deco.push(b);
++      b.userData.veg = 'bush'; b.userData.berry = i % 2 === 0; this.props.add(b); this.deco.push(b);
+       if (i % 2 === 0) this.berrySpots.push({ x, z });
+     }
+     for (let i = 0; i < 40; i++) {
+@@ -1187,7 +1196,7 @@
+       if (dist(x, z, 40, 62) < 10) continue;
+       const b = makeBush(false); b.position.set(x, this.heightAt(x, z) - 0.05, z); b.scale.setScalar(0.7 + r() * 0.6);
+       if (MAPCFG.tutorial && zn <= 1) continue; // обучение: кустов на побережье и на поляне нет (сквозь них проходят герои в заставках)
+-      this.props.add(b); this.deco.push(b);
++      b.userData.veg = 'bush'; this.props.add(b); this.deco.push(b);
+     }
+     // грибы
+     let mushN = 0; // обучающая карта: на поляне растут ровно два гриба
+@@ -1200,7 +1209,7 @@
+       mushN++;
+       const m = new THREE.Group(); const s = 0.5 + r() * 0.8;
+       add(m, cylG(0.05, 0.07, 0.25, 5), M.white, 0, 0.12, 0); add(m, coneG(0.18, 0.15, 6), cm(zn === 6 ? 0x4ad8ff : 0xc23a2a, 0.6, zn === 6 ? 0x1a98d0 : undefined, zn === 6 ? 0.9 : 0), 0, 0.3, 0);
+-      m.position.set(x, this.heightAt(x, z), z); m.scale.setScalar(s); m.userData.noShadow = true; this.props.add(m); this.deco.push(m);
++      m.position.set(x, this.heightAt(x, z), z); m.scale.setScalar(s); m.userData.noShadow = true; m.userData.veg = 'mushroom'; m.userData.glow = zn === 6; this.props.add(m); this.deco.push(m);
+     }
+     // тростник у воды
+     for (let i = 0; i < 160; i++) {
+@@ -1208,7 +1217,7 @@
+       if (h < 0.05 || h > 0.4 || this.landMetric(x, z) > 2.5) continue;
+       const m = new THREE.Group();
+       for (let q = 0; q < 3; q++) add(m, coneG(0.04, 1.0, 3), cm(GRASS_PROP.reed), (q - 1) * 0.12, 0.5, r() * 0.1, (r() - 0.5) * 0.3, 0, (r() - 0.5) * 0.3);
+-      m.position.set(x, h, z); m.userData.noShadow = true; this.props.add(m); this.deco.push(m);
++      m.position.set(x, h, z); m.userData.noShadow = true; m.userData.veg = 'reed'; this.props.add(m); this.deco.push(m);
+     }
+   }
+ 
